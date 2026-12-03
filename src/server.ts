@@ -8,6 +8,7 @@ import { registerGmailAttachmentTools } from "./tools/gmail-attachments.js";
 import { registerCalendarTools } from "./tools/calendar.js";
 import { registerDocsTools } from "./tools/docs.js";
 import { registerDriveTools } from "./tools/drive.js";
+import { registerDriveWriteTools } from "./tools/drive-write.js";
 import { registerSheetsTools } from "./tools/sheets.js";
 
 // Each HTTP request owns its MCP server/transport. Google clients and token
@@ -21,6 +22,7 @@ export function createMcpServer({ remote = false } = {}): McpServer {
   registerCalendarTools(server, flags.enableCalendarWrite);
   registerDocsTools(server, flags.enableDocsWrite);
   registerDriveTools(server, !remote);
+  if (flags.enableDriveWrite) registerDriveWriteTools(server);
   registerSheetsTools(server, flags.enableSheetsWrite);
   if (flags.enableSend) registerGmailSendTools(server);
   return server;

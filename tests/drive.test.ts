@@ -3,7 +3,7 @@ import test from "node:test";
 import { SCOPES } from "../src/config.js";
 import { escapeDriveQueryLiteral, parseDriveFileId } from "../src/tools/drive.js";
 
-test("OAuth requests read-only Google Drive access", () => {
+test("OAuth requests read-only Google Drive access by default", () => {
   assert.ok(SCOPES.includes("https://www.googleapis.com/auth/drive.readonly"));
   assert.ok(!SCOPES.includes("https://www.googleapis.com/auth/drive"));
 });

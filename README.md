@@ -10,7 +10,7 @@ MCP server for Gmail, Google Calendar, Google Docs, Google Sheets, and Google Dr
 - **Account-aware.** Add accounts without restarting the server. Every Gmail, Calendar, Docs, Sheets, and Drive tool accepts `email`; it is required when multiple accounts are configured and optional when there is only one.
 - **Google Docs read/write.** Read complete document structures or plain text, create documents, insert/replace text, and apply advanced batch updates.
 - **Google Sheets read/write.** Inspect tabs and metadata, read multiple cell ranges, create spreadsheets, write or append values, clear cells, and apply formatting or structural updates. Value writes default to `RAW`; choose `USER_ENTERED` to interpret formulas and dates.
-- **Google Drive browsing.** Browse My Drive and shared-drive folders, search with Drive query syntax, inspect metadata, read text content, and download/export files. Drive access is read-only.
+- **Google Drive browsing.** Browse My Drive and shared-drive folders, search with Drive query syntax, inspect metadata, read text content, and download/export files. Drive is read-only unless `DRIVE_ENABLE_WRITE=true`, which adds create-folder, upload, save-Gmail-attachment, rename and move tools; nothing in this server can delete, trash or re-share Drive files.
 - **Tokens stored under `~/.config/gmail-mcp/` with `0600`.** Refresh tokens are persisted on rotation. Override with `GMAIL_MCP_CONFIG_DIR=/some/path`.
 - **Remote credential isolation.** Run HTTPS on a trusted host or dedicated container. Google tokens stay there; agent containers connect to `/mcp` with a separate MCP access key. Remote clients cannot authorize accounts or write server files.
 
@@ -261,13 +261,23 @@ Cell values may be strings, numbers, booleans, or `null`. `null` skips a cell; `
 - `drive_download_file` — download a blob file or export a Google Workspace file to an absolute local path (local stdio only)
 - `drive_list_shared_drives` — list shared drives accessible to the selected account
 
+**Google Drive (write, only with `DRIVE_ENABLE_WRITE=true`)**
+
+- `drive_create_folder` — create a folder inside an existing folder
+- `drive_upload_file` — upload a new file from base64 content (up to 25 MB); never overwrites
+- `drive_save_gmail_attachment` — copy a Gmail attachment straight into a Drive folder as a new file
+- `drive_rename_file` — change a file or folder name only
+- `drive_move_file` — move a file or folder to another folder in the same drive
+
+There are no delete, trash, content-overwrite or sharing tools. As a second layer, every account's OAuth client refuses Drive API `DELETE` requests, trash endpoints, `trashed: true` updates and non-GET permission requests before they leave the process (`src/drive-guard.ts`). Write mode needs the full `drive` scope (`drive.file` cannot add files to folders the app didn't create), so re-authorize accounts after enabling it. Revisions and the Drive audit log record every change.
+
 ## Scopes
 
 - `https://www.googleapis.com/auth/gmail.modify` (read, draft, label, send)
 - `https://www.googleapis.com/auth/calendar`
 - `https://www.googleapis.com/auth/documents`
 - `https://www.googleapis.com/auth/spreadsheets`
-- `https://www.googleapis.com/auth/drive.readonly`
+- `https://www.googleapis.com/auth/drive.readonly`, or `https://www.googleapis.com/auth/drive` when `DRIVE_ENABLE_WRITE=true` (deletion and sharing are blocked in code, not by the scope)
 
 Gmail has no scope that grants drafts without also granting send. Send is gated at the *tool* layer, not the scope layer — Google's own official MCP makes the same tradeoff.
 

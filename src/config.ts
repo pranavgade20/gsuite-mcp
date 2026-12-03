@@ -16,15 +16,24 @@ export const flags = {
   enableCalendarWrite: process.env.CALENDAR_ENABLE_WRITE === "true",
   enableDocsWrite: process.env.DOCS_ENABLE_WRITE === "true",
   enableSheetsWrite: process.env.SHEETS_ENABLE_WRITE === "true",
+  enableDriveWrite: process.env.DRIVE_ENABLE_WRITE === "true",
 };
 
-export const SCOPES = [
-  "https://www.googleapis.com/auth/gmail.modify",
-  "https://www.googleapis.com/auth/calendar",
-  "https://www.googleapis.com/auth/documents",
-  "https://www.googleapis.com/auth/spreadsheets",
-  "https://www.googleapis.com/auth/drive.readonly",
-];
+// Drive write tools need the full `drive` scope (drive.file can't add to folders the app didn't
+// create). Deletion, trashing and sharing changes are refused in drive-guard.ts instead.
+export function scopesFor(options: { enableDriveWrite?: boolean } = {}): string[] {
+  return [
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+    options.enableDriveWrite
+      ? "https://www.googleapis.com/auth/drive"
+      : "https://www.googleapis.com/auth/drive.readonly",
+  ];
+}
+
+export const SCOPES = scopesFor(flags);
 
 export type NetworkConfig = {
   transport: "https" | "http";
