@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { accountEmailSchema, accountFor } from "./common.js";
 import { parseDriveFileId } from "./drive.js";
+import { TRASH_HEADER } from "../drive-guard.js";
 
 // Drive write tools: create folders, upload files, save Gmail attachments, rename and move.
 // Under the drive.file scope, rename and move only work on items this app created.
@@ -75,7 +76,7 @@ function findAttachments(part: gmail_v1.Schema$MessagePart | undefined, out: Att
   return out;
 }
 
-export function registerDriveWriteTools(server: McpServer): void {
+export function registerDriveWriteTools(server: McpServer, enableTrash = false): void {
   const itemSchema = z.string().describe("A Google Drive file/folder ID or a Google Drive URL");
   const nameSchema = z.string().min(1).max(255);
 
@@ -204,6 +205,21 @@ export function registerDriveWriteTools(server: McpServer): void {
         requestBody: {},
       });
       return asText({ account_email: account.email, file: data });
+    },
+  );
+
+  if (enableTrash) server.tool(
+    "drive_trash_file",
+    "Move a Drive file or folder that this connector created to the trash (recoverable for 30 days; never deleted permanently). A person must confirm each call. Available only when DRIVE_ENABLE_TRASH=true.",
+    { email: accountEmailSchema, file_id_or_url: itemSchema },
+    async ({ email, file_id_or_url }) => {
+      const account = accountFor(email);
+      const drive = google.drive({ version: "v3", auth: account.client });
+      const { data } = await drive.files.update(
+        { fileId: parseDriveFileId(file_id_or_url), supportsAllDrives: true, fields: WRITE_FIELDS + ",trashed", requestBody: { trashed: true } },
+        { headers: { [TRASH_HEADER]: "1" } },
+      );
+      return asText({ account_email: account.email, file: data, note: "In the trash; restore it from Drive's Trash within 30 days." });
     },
   );
 }

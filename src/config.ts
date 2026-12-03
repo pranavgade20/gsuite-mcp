@@ -17,6 +17,8 @@ export const flags = {
   enableDocsWrite: process.env.DOCS_ENABLE_WRITE === "true",
   enableSheetsWrite: process.env.SHEETS_ENABLE_WRITE === "true",
   enableDriveWrite: process.env.DRIVE_ENABLE_WRITE === "true",
+  // Trash (never permanent delete). Pair with a confirmation gate such as fen's confirm_tools.
+  enableDriveTrash: process.env.DRIVE_ENABLE_TRASH === "true",
 };
 
 // Drive write mode adds drive.file next to drive.readonly: Google then lets this app write only

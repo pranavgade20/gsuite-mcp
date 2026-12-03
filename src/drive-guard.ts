@@ -17,7 +17,11 @@ function parseBody(data: unknown): unknown {
   try { return JSON.parse(data); } catch { return undefined; }
 }
 
-export function assertDriveRequestAllowed(options: RequestLike): void {
+// Moving to the trash is allowed only through drive_trash_file (DRIVE_ENABLE_TRASH), which marks its own
+// request; permanent deletion, emptying the trash and sharing changes are always refused.
+export const TRASH_HEADER = "x-gsuite-mcp-trash";
+
+export function assertDriveRequestAllowed(options: RequestLike & { headers?: unknown }, allowTrash = false): void {
   if (!options.url) return;
   let url: URL;
   try { url = new URL(String(options.url)); } catch { return; }
@@ -34,15 +38,30 @@ export function assertDriveRequestAllowed(options: RequestLike): void {
   }
   const body = parseBody(options.data);
   if (body && typeof body === "object" && (body as { trashed?: unknown }).trashed === true) {
-    throw new DriveDeletionBlocked("request that would move a file to the trash");
+    const marked = allowTrash && method === "PATCH" && hasHeader(options.headers, TRASH_HEADER)
+      && Object.keys(body).length === 1 && /^\/drive\/v3\/files\/[A-Za-z0-9_-]+$/.test(url.pathname);
+    if (!marked) throw new DriveDeletionBlocked("request that would move a file to the trash");
   }
 }
 
-export function guardDriveRequests<T extends OAuth2Client>(client: T): T {
+function hasHeader(headers: unknown, name: string): boolean {
+  if (!headers || typeof headers !== "object") return false;
+  if (typeof (headers as { has?: unknown }).has === "function") return (headers as Headers).has(name);
+  return Object.keys(headers).some((key) => key.toLowerCase() === name);
+}
+
+function stripHeader(headers: unknown, name: string): void {
+  if (!headers || typeof headers !== "object") return;
+  if (typeof (headers as { delete?: unknown }).delete === "function") { (headers as Headers).delete(name); return; }
+  for (const key of Object.keys(headers)) if (key.toLowerCase() === name) delete (headers as Record<string, unknown>)[key];
+}
+
+export function guardDriveRequests<T extends OAuth2Client>(client: T, allowTrash = false): T {
   const original = client.request.bind(client) as (options: RequestLike, callback?: (error: Error) => void) => unknown;
   (client as unknown as { request: unknown }).request = (options: RequestLike, callback?: (error: Error) => void) => {
     try {
-      assertDriveRequestAllowed(options);
+      assertDriveRequestAllowed(options, allowTrash);
+      stripHeader((options as { headers?: unknown }).headers, TRASH_HEADER);
     } catch (error) {
       if (callback) { callback(error as Error); return; }
       return Promise.reject(error);

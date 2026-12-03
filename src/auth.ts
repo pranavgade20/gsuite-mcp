@@ -2,7 +2,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createHash, randomBytes } from "node:crypto";
 import { OAuth2Client, CodeChallengeMethod } from "google-auth-library";
 import { google } from "googleapis";
-import { paths, SCOPES } from "./config.js";
+import { flags, paths, SCOPES } from "./config.js";
 import { guardDriveRequests } from "./drive-guard.js";
 
 type OAuthClientFile = {
@@ -93,7 +93,7 @@ function normalizeEmail(email: string): string {
 
 function createOAuthClient(): OAuth2Client {
   if (!oauthClientConfig) throw new Error("Auth not initialized");
-  return guardDriveRequests(new OAuth2Client({ ...oauthClientConfig, redirectUri: REDIRECT_URI }));
+  return guardDriveRequests(new OAuth2Client({ ...oauthClientConfig, redirectUri: REDIRECT_URI }), flags.enableDriveTrash);
 }
 
 function mergeTokens(current: StoredToken, next: StoredToken): StoredToken {

@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { scopesFor } from "../src/config.js";
-import { assertDriveRequestAllowed, guardDriveRequests } from "../src/drive-guard.js";
+import { assertDriveRequestAllowed, guardDriveRequests, TRASH_HEADER } from "../src/drive-guard.js";
 import { MAX_UPLOAD_BYTES, registerDriveWriteTools, uploadToFolder } from "../src/tools/drive-write.js";
 
 test("write mode adds drive.file next to drive.readonly and never asks for full drive", () => {
@@ -39,12 +39,12 @@ test("guard refuses deletion, trash and sharing changes but allows normal Drive 
   ]) assert.doesNotThrow(() => assertDriveRequestAllowed(allowed), JSON.stringify(allowed));
 });
 
-function recordingClient() {
-  const calls: { url: string; method: string; data: unknown; params: unknown }[] = [];
-  const client = guardDriveRequests(new OAuth2Client());
+function recordingClient(allowTrash = false) {
+  const calls: { url: string; method: string; data: unknown; params: unknown; headers?: unknown }[] = [];
+  const client = guardDriveRequests(new OAuth2Client(), allowTrash);
   // Below the guard: record what would be sent instead of calling Google.
   (client as unknown as { requestAsync: unknown }).requestAsync = async (options: { url: string; method?: string; data?: unknown; params?: unknown }) => {
-    calls.push({ url: String(options.url), method: options.method ?? "GET", data: options.data, params: options.params });
+    calls.push({ url: String(options.url), method: options.method ?? "GET", data: options.data, params: options.params, headers: (options as { headers?: unknown }).headers });
     const url = String(options.url);
     const data = url.includes("/files/folder1") || url.includes("/files/folder2")
       ? { id: "folder", mimeType: "application/vnd.google-apps.folder", driveId: "d1", capabilities: { canAddChildren: true } }
@@ -66,7 +66,19 @@ test("a guarded googleapis client never sends a Drive delete or trash", async ()
   assert.equal(calls.length, 0);
 });
 
-test("write tools are add/rename/move only", async () => {
+test("write tools are add/rename/move only unless trash is enabled", async () => {
+  const withTrash = new McpServer({ name: "t", version: "1" });
+  registerDriveWriteTools(withTrash, true);
+  const trashClient = new Client({ name: "c", version: "1" });
+  const [ta, tb] = InMemoryTransport.createLinkedPair();
+  await withTrash.connect(tb);
+  await trashClient.connect(ta);
+  try {
+    const names = (await trashClient.listTools()).tools.map((tool) => tool.name);
+    assert.ok(names.includes("drive_trash_file"));
+    assert.ok(!names.some((name) => /delete|share|permission/.test(name)));
+  } finally { await trashClient.close(); }
+
   const server = new McpServer({ name: "t", version: "1" });
   registerDriveWriteTools(server);
   const client = new Client({ name: "c", version: "1" });
@@ -93,4 +105,25 @@ test("allowed calls still pass through the guard: upload creates a new file in t
   assert.equal(calls[1].method, "POST");
   await assert.rejects(uploadToFolder(drive, "folder1", "big", "application/pdf", Buffer.alloc(MAX_UPLOAD_BYTES + 1)), /limit/);
   assert.equal(calls.length, 2);
+});
+
+test("trash is only possible through the marked request, and only when enabled", async () => {
+  const base = "https://www.googleapis.com/drive/v3/files/abc";
+  const marked = { url: base, method: "PATCH", data: { trashed: true }, headers: { [TRASH_HEADER]: "1" } };
+  assert.doesNotThrow(() => assertDriveRequestAllowed(marked, true));
+  assert.throws(() => assertDriveRequestAllowed(marked, false), /Blocked/);
+  assert.throws(() => assertDriveRequestAllowed({ ...marked, headers: {} }, true), /Blocked/);
+  assert.throws(() => assertDriveRequestAllowed({ ...marked, data: { trashed: true, name: "x" } }, true), /Blocked/);
+  assert.throws(() => assertDriveRequestAllowed({ ...marked, method: "DELETE" }, true), /Blocked/);
+  assert.throws(() => assertDriveRequestAllowed({ ...marked, url: "https://www.googleapis.com/drive/v3/files/trash", method: "DELETE" }, true), /Blocked/);
+
+  const { client, calls } = recordingClient(true);
+  const drive = google.drive({ version: "v3", auth: client });
+  await assert.rejects(drive.files.update({ fileId: "abc", requestBody: { trashed: true } }), /Blocked/);
+  await assert.rejects(drive.files.delete({ fileId: "abc" }), /Blocked/);
+  assert.equal(calls.length, 0);
+  await drive.files.update({ fileId: "abc", supportsAllDrives: true, requestBody: { trashed: true } }, { headers: { [TRASH_HEADER]: "1" } });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "PATCH");
+  assert.ok(!JSON.stringify(calls[0].headers ?? {}).toLowerCase().includes(TRASH_HEADER), "marker header is not sent to Google");
 });

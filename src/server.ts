@@ -22,7 +22,7 @@ export function createMcpServer({ remote = false } = {}): McpServer {
   registerCalendarTools(server, flags.enableCalendarWrite);
   registerDocsTools(server, flags.enableDocsWrite);
   registerDriveTools(server, !remote);
-  if (flags.enableDriveWrite) registerDriveWriteTools(server);
+  if (flags.enableDriveWrite) registerDriveWriteTools(server, flags.enableDriveTrash);
   registerSheetsTools(server, flags.enableSheetsWrite);
   if (flags.enableSend) registerGmailSendTools(server);
   return server;
