@@ -179,6 +179,23 @@ async function getFileContent(
   };
 }
 
+// Base64 of this stays under the fen MCP bridge's 32 MiB message limit.
+export const REMOTE_DOWNLOAD_LIMIT = 20 * 1024 * 1024;
+
+const EXPORT_EXTENSIONS: Record<string, string> = {
+  "text/plain": ".txt", "text/csv": ".csv", "application/pdf": ".pdf", "image/svg+xml": ".svg",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+};
+
+// A file name for the embedded resource; the bridge uses its last path segment as the local file name.
+export function downloadUri(name: string, content: { contentMimeType: string; exported: boolean }): string {
+  const base = name.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^[._]+/, "") || "file";
+  const extension = content.exported ? EXPORT_EXTENSIONS[content.contentMimeType] ?? "" : "";
+  return "drive:///" + base + (extension && !base.endsWith(extension) ? extension : "");
+}
+
 export function registerDriveTools(server: McpServer, allowLocalFiles = true): void {
   const itemSchema = z
     .string()
@@ -359,6 +376,39 @@ export function registerDriveTools(server: McpServer, allowLocalFiles = true): v
         truncated: text.length > limit,
         text: text.slice(0, limit),
       });
+    },
+  );
+
+  if (!allowLocalFiles) server.tool(
+    "drive_download_file",
+    `Download a Drive file (up to ${REMOTE_DOWNLOAD_LIMIT / 1024 / 1024} MB) as an embedded file. Through the fen MCP bridge it lands as a local file (pass save_to for an exact path) instead of passing through your context. Native Google Workspace files are exported (Docs as text, Sheets as CSV, Slides as text) unless export_mime_type is specified; use e.g. application/pdf for a PDF.`,
+    {
+      email: accountEmailSchema,
+      file_id_or_url: itemSchema,
+      export_mime_type: z
+        .string()
+        .optional()
+        .describe("Optional export MIME type for a native Google Workspace file"),
+    },
+    async ({ email, file_id_or_url, export_mime_type }) => {
+      const account = accountFor(email);
+      const drive = google.drive({ version: "v3", auth: account.client });
+      const file = await getFileMetadata(drive, parseDriveFileId(file_id_or_url));
+      if (Number(file.size ?? 0) > REMOTE_DOWNLOAD_LIMIT) {
+        throw new Error(`File is ${file.size} bytes; the limit is ${REMOTE_DOWNLOAD_LIMIT}`);
+      }
+      const content = await getFileContent(drive, file, export_mime_type);
+      if (content.buffer.length > REMOTE_DOWNLOAD_LIMIT) {
+        throw new Error(`Content is ${content.buffer.length} bytes; the limit is ${REMOTE_DOWNLOAD_LIMIT}`);
+      }
+      return {
+        content: [
+          { type: "text" as const, text: JSON.stringify({ account_email: account.email, file_id: file.id, name: file.name,
+            content_mime_type: content.contentMimeType, exported: content.exported, bytes: content.buffer.length }) },
+          { type: "resource" as const, resource: { uri: downloadUri(file.name ?? file.id ?? "file", content),
+            mimeType: content.contentMimeType, blob: content.buffer.toString("base64") } },
+        ],
+      };
     },
   );
 

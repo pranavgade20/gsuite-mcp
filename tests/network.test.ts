@@ -134,11 +134,14 @@ test("HTTPS MCP keeps Google credentials on the server and handles independent c
         for (const name of ["gmail_search", "calendar_list_events", "docs_read_document", "sheets_read_values", "drive_read_file", "setup_list_accounts"]) {
           assert.ok(names.includes(name), `${name} should be available remotely`);
         }
-        for (const name of ["setup_auth", "setup_add_account", "gmail_download_attachments", "gmail_bulk_export", "drive_download_file"]) {
+        for (const name of ["setup_auth", "setup_add_account", "gmail_download_attachments", "gmail_bulk_export"]) {
           assert.ok(!names.includes(name), `${name} must not be exposed remotely`);
           const result = await client.callTool({ name, arguments: {} });
           assert.equal(result.isError, true, `${name} must not be callable directly`);
         }
+        // Remotely, drive_download_file returns the file; it can't write to a path on the server.
+        const download = (await client.listTools()).tools.find((tool) => tool.name === "drive_download_file");
+        assert.ok(download && !("dest_path" in (download.inputSchema.properties ?? {})));
         const result = await client.callTool({ name: "setup_list_accounts", arguments: {} });
         assert.ok(!result.isError);
         const json = JSON.stringify(result);
@@ -189,7 +192,7 @@ test("loopback HTTP serves authenticated MCP behind an HTTPS proxy", async (t) =
     }));
     const names = (await client.listTools()).tools.map((tool) => tool.name);
     assert.ok(names.includes("gmail_search"));
-    for (const name of ["setup_auth", "setup_add_account", "drive_download_file", "gmail_download_attachments", "gmail_bulk_export"]) {
+    for (const name of ["setup_auth", "setup_add_account", "gmail_download_attachments", "gmail_bulk_export"]) {
       assert.ok(!names.includes(name), `${name} must remain local only over HTTP`);
     }
     const result = await client.callTool({ name: "setup_list_accounts", arguments: {} });

@@ -81,7 +81,7 @@ Run the MCP server as a separate service on a trusted host or in a dedicated con
 
 The MCP access key grants access to every configured Google account and every enabled remote tool on this server; it is not a Google access or refresh token. If **no credentials at all** may enter agent containers, have a trusted MCP client/gateway outside them inject the Authorization header. Rotate the MCP key independently of Google tokens and restart the service after rotation. This is a shared trusted service, not per-agent account authorization.
 
-Remote mode exposes `setup_list_accounts`, but omits `setup_auth`, `setup_add_account`, `drive_download_file`, `gmail_download_attachments`, and `gmail_bulk_export`. Arbitrary output paths on the token-owning server would allow credential or code overwrites. Use remote read tools such as `drive_read_file` for returned content. These local file tools remain available over stdio. To add or reauthorize an account, stop the remote service, use a local stdio client on the trusted host with the same config directory, then restart the service. Avoid multiple processes writing the same token registry.
+Remote mode exposes `setup_list_accounts`, but omits `setup_auth`, `setup_add_account`, `gmail_download_attachments`, and `gmail_bulk_export`. Its `drive_download_file` takes no output path: it returns the file (up to 20 MB) as an embedded resource, which an MCP client such as the fen bridge saves as a local file. Arbitrary output paths on the token-owning server would allow credential or code overwrites. Use remote read tools such as `drive_read_file` for returned content. These local file tools remain available over stdio. To add or reauthorize an account, stop the remote service, use a local stdio client on the trusted host with the same config directory, then restart the service. Avoid multiple processes writing the same token registry.
 
 ### Docker on a private agent network
 
@@ -258,13 +258,13 @@ Cell values may be strings, numbers, booleans, or `null`. `null` skips a cell; `
 - `drive_search_files` — search files and folders with Google Drive API query syntax
 - `drive_get_file` — return detailed metadata for a file, folder, or shortcut
 - `drive_read_file` — return text content; exports Docs/Sheets/Slides to text or CSV by default
-- `drive_download_file` — download a blob file or export a Google Workspace file to an absolute local path (local stdio only)
+- `drive_download_file` — download a blob file or export a Google Workspace file: to an absolute local path over stdio, or as an embedded file resource (up to 20 MB) in remote mode
 - `drive_list_shared_drives` — list shared drives accessible to the selected account
 
 **Google Drive (write, only with `DRIVE_ENABLE_WRITE=true`)**
 
 - `drive_create_folder` — create a folder inside an existing folder
-- `drive_upload_file` — upload a new file from base64 content (up to 25 MB); never overwrites
+- `drive_upload_file` — upload a new file (up to 20 MB) from base64 content; `content_base64` is marked `contentEncoding: base64`, so the fen bridge can fill it from a local file with `read_from`; never overwrites
 - `drive_save_gmail_attachment` — copy a Gmail attachment straight into a Drive folder as a new file
 - `drive_rename_file` — change the name of a file or folder this server created
 - `drive_move_file` — move a file or folder this server created to another folder in the same drive

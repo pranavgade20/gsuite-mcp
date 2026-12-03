@@ -161,3 +161,19 @@ test("drive_batch rejects unknown actions, extra fields and oversized lists befo
     }
   } finally { await client.close(); }
 });
+
+test("upload's content is declared as base64 so a bridge can fill it from a binary file", async () => {
+  const server = new McpServer({ name: "t", version: "1" });
+  registerDriveWriteTools(server);
+  const client = new Client({ name: "c", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(b);
+  await client.connect(a);
+  try {
+    const upload = (await client.listTools()).tools.find((tool) => tool.name === "drive_upload_file")!;
+    const property = (upload.inputSchema.properties as Record<string, { contentEncoding?: string }>).content_base64;
+    assert.equal(property.contentEncoding, "base64");
+    const bad = await client.callTool({ name: "drive_upload_file", arguments: { name: "x", parent_id_or_url: "p", mime_type: "application/pdf", content_base64: "not base64!" } });
+    assert.equal(bad.isError, true);
+  } finally { await client.close(); }
+});

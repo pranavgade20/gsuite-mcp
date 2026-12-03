@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { SCOPES } from "../src/config.js";
-import { escapeDriveQueryLiteral, parseDriveFileId } from "../src/tools/drive.js";
+import { downloadUri, escapeDriveQueryLiteral, parseDriveFileId } from "../src/tools/drive.js";
 
 test("OAuth requests read-only Google Drive access by default", () => {
   assert.ok(SCOPES.includes("https://www.googleapis.com/auth/drive.readonly"));
@@ -32,4 +32,10 @@ test("parseDriveFileId accepts IDs and common Google Drive URLs", () => {
 
 test("escapeDriveQueryLiteral escapes Drive query string delimiters", () => {
   assert.equal(escapeDriveQueryLiteral("Project's \\ archive"), "Project\\'s \\\\ archive");
+});
+
+test("downloadUri gives the bridge a safe local file name with the export extension", () => {
+  assert.equal(downloadUri("Waiver (signed).pdf", { contentMimeType: "application/pdf", exported: false }), "drive:///Waiver_signed_.pdf");
+  assert.equal(downloadUri("Budget", { contentMimeType: "text/csv", exported: true }), "drive:///Budget.csv");
+  assert.equal(downloadUri("../../etc/passwd", { contentMimeType: "text/plain", exported: false }), "drive:///etc_passwd");
 });

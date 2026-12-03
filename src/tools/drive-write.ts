@@ -13,7 +13,8 @@ import { TRASH_HEADER } from "../drive-guard.js";
 
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
 const WRITE_FIELDS = "id,name,mimeType,parents,driveId,size,webViewLink,createdTime,modifiedTime";
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+// Base64 of this stays under the fen MCP bridge's 32 MiB message limit.
+export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 function asText(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
@@ -185,17 +186,17 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
 
   server.tool(
     "drive_upload_file",
-    `Upload a new file (base64 content, up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB) into an existing Drive folder. Always creates a new file; never overwrites. For large content, write the base64 to a file and pass it with read_from. To file an email attachment, prefer drive_save_gmail_attachment. Available only when DRIVE_ENABLE_WRITE=true.`,
+    `Upload a new file (up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB) into an existing Drive folder. Always creates a new file; never overwrites. To upload a local file, don't paste base64: pass read_from: {"content_base64": "/workspace/path/file.pdf"} and the fen bridge encodes the file. To file an email attachment, prefer drive_save_gmail_attachment. Available only when DRIVE_ENABLE_WRITE=true.`,
     {
       email: accountEmailSchema,
       name: nameSchema,
       parent_id_or_url: itemSchema,
       mime_type: z.string().min(1).describe("For example application/pdf"),
-      content_base64: z.string().min(1),
+      content_base64: z.string().min(1).base64().describe("File content as base64; prefer read_from with a local file path"),
     },
     async ({ email, name, parent_id_or_url, mime_type, content_base64 }) => {
       const c = clients(email);
-      const content = Buffer.from(content_base64.replace(/\s+/g, ""), "base64");
+      const content = Buffer.from(content_base64, "base64");
       if (content.length === 0) throw new Error("content_base64 decoded to an empty file");
       const file = await uploadToFolder(c.drive, parseDriveFileId(parent_id_or_url), name, mime_type, content);
       return asText({ account_email: c.account.email, file });
