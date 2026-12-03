@@ -8,7 +8,10 @@ import { createNetworkServer } from "./network.js";
 async function main(): Promise<void> {
   const config = await loadTransportConfig();
   await initAuth();
-  console.error("[gmail-mcp] Drive read-only tools ENABLED");
+  console.error(
+    `[gmail-mcp] Drive write tools ${flags.enableDriveWrite ? "ENABLED (no delete, trash or sharing)" : "disabled"} ` +
+      "(set DRIVE_ENABLE_WRITE=true to enable; adds the drive.file scope, so re-authorize accounts)",
+  );
   console.error(
     `[gmail-mcp] Gmail write tools ${flags.enableGmailWrite ? "ENABLED" : "disabled"} ` +
       "(set GMAIL_ENABLE_WRITE=true to enable)",

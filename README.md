@@ -10,7 +10,7 @@ MCP server for Gmail, Google Calendar, Google Docs, Google Sheets, and Google Dr
 - **Account-aware.** Add accounts without restarting the server. Every Gmail, Calendar, Docs, Sheets, and Drive tool accepts `email`; it is required when multiple accounts are configured and optional when there is only one.
 - **Google Docs read/write.** Read complete document structures or plain text, create documents, insert/replace text, and apply advanced batch updates.
 - **Google Sheets read/write.** Inspect tabs and metadata, read multiple cell ranges, create spreadsheets, write or append values, clear cells, and apply formatting or structural updates. Value writes default to `RAW`; choose `USER_ENTERED` to interpret formulas and dates.
-- **Google Drive browsing.** Browse My Drive and shared-drive folders, search with Drive query syntax, inspect metadata, read text content, and download/export files. Drive access is read-only.
+- **Google Drive browsing.** Browse My Drive and shared-drive folders, search with Drive query syntax, inspect metadata, read text content, and download/export files. Drive is read-only unless `DRIVE_ENABLE_WRITE=true`, which adds create-folder, upload, save-Gmail-attachment, rename and move tools; nothing in this server can delete, trash or re-share Drive files.
 - **Tokens stored under `~/.config/gmail-mcp/` with `0600`.** Refresh tokens are persisted on rotation. Override with `GMAIL_MCP_CONFIG_DIR=/some/path`.
 - **Remote credential isolation.** Run HTTPS on a trusted host or dedicated container. Google tokens stay there; agent containers connect to `/mcp` with a separate MCP access key. Remote clients cannot authorize accounts or write server files.
 
@@ -81,7 +81,7 @@ Run the MCP server as a separate service on a trusted host or in a dedicated con
 
 The MCP access key grants access to every configured Google account and every enabled remote tool on this server; it is not a Google access or refresh token. If **no credentials at all** may enter agent containers, have a trusted MCP client/gateway outside them inject the Authorization header. Rotate the MCP key independently of Google tokens and restart the service after rotation. This is a shared trusted service, not per-agent account authorization.
 
-Remote mode exposes `setup_list_accounts`, but omits `setup_auth`, `setup_add_account`, `drive_download_file`, `gmail_download_attachments`, and `gmail_bulk_export`. Arbitrary output paths on the token-owning server would allow credential or code overwrites. Use remote read tools such as `drive_read_file` for returned content. These local file tools remain available over stdio. To add or reauthorize an account, stop the remote service, use a local stdio client on the trusted host with the same config directory, then restart the service. Avoid multiple processes writing the same token registry.
+Remote mode exposes `setup_list_accounts`, but omits `setup_auth`, `setup_add_account`, `gmail_download_attachments`, and `gmail_bulk_export`. Its `drive_download_file` takes no output path: it returns the file (up to 20 MB) as an embedded resource, which an MCP client such as the fen bridge saves as a local file. Arbitrary output paths on the token-owning server would allow credential or code overwrites. Use remote read tools such as `drive_read_file` for returned content. These local file tools remain available over stdio. To add or reauthorize an account, stop the remote service, use a local stdio client on the trusted host with the same config directory, then restart the service. Avoid multiple processes writing the same token registry.
 
 ### Docker on a private agent network
 
@@ -258,8 +258,19 @@ Cell values may be strings, numbers, booleans, or `null`. `null` skips a cell; `
 - `drive_search_files` — search files and folders with Google Drive API query syntax
 - `drive_get_file` — return detailed metadata for a file, folder, or shortcut
 - `drive_read_file` — return text content; exports Docs/Sheets/Slides to text or CSV by default
-- `drive_download_file` — download a blob file or export a Google Workspace file to an absolute local path (local stdio only)
+- `drive_download_file` — download a blob file or export a Google Workspace file: to an absolute local path over stdio, or as an embedded file resource (up to 20 MB) in remote mode
 - `drive_list_shared_drives` — list shared drives accessible to the selected account
+
+**Google Drive (write, only with `DRIVE_ENABLE_WRITE=true`)**
+
+- `drive_create_folder` — create a folder inside an existing folder
+- `drive_upload_file` — upload a new file (up to 20 MB) from base64 content; `content_base64` is marked `contentEncoding: base64`, so the fen bridge can fill it from a local file with `read_from`; never overwrites
+- `drive_save_gmail_attachment` — copy a Gmail attachment straight into a Drive folder as a new file
+- `drive_rename_file` — change the name of a file or folder this server created
+- `drive_move_file` — move a file or folder this server created to another folder in the same drive
+- `drive_batch` — up to 100 of create_folder / save_gmail_attachment / rename / move in one call, run in order with a per-item result (optionally stop on the first error)
+
+There are no delete, content-overwrite or sharing tools. With `DRIVE_ENABLE_TRASH=true` as well, `drive_trash_file` (and `drive_trash_files`, up to 100 per call with per-item results) moves a file this server created to the trash (restorable for 30 days); pair it with a confirmation gate such as fen's `confirm_tools`, which asks a person before each call reaches this server. As a second layer, every account's OAuth client refuses Drive API `DELETE` requests, trash endpoints, `trashed: true` updates (except the one marked request `drive_trash_file` makes, and only with `DRIVE_ENABLE_TRASH`) and non-GET permission requests before they leave the process (`src/drive-guard.ts`). Write mode adds the `drive.file` scope next to `drive.readonly`: Google then lets this server write only to files and folders it created (it can still create them inside existing folders, including shared drives), so rename and move work only on those. Re-authorize accounts after enabling it. Revisions and the Drive audit log record every change.
 
 ## Scopes
 
@@ -268,6 +279,7 @@ Cell values may be strings, numbers, booleans, or `null`. `null` skips a cell; `
 - `https://www.googleapis.com/auth/documents`
 - `https://www.googleapis.com/auth/spreadsheets`
 - `https://www.googleapis.com/auth/drive.readonly`
+- `https://www.googleapis.com/auth/drive.file`, only when `DRIVE_ENABLE_WRITE=true` (write access limited to files this server created; deletion and sharing are also blocked in code)
 
 Gmail has no scope that grants drafts without also granting send. Send is gated at the *tool* layer, not the scope layer — Google's own official MCP makes the same tradeoff.
 

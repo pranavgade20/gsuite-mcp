@@ -16,15 +16,27 @@ export const flags = {
   enableCalendarWrite: process.env.CALENDAR_ENABLE_WRITE === "true",
   enableDocsWrite: process.env.DOCS_ENABLE_WRITE === "true",
   enableSheetsWrite: process.env.SHEETS_ENABLE_WRITE === "true",
+  enableDriveWrite: process.env.DRIVE_ENABLE_WRITE === "true",
+  // Trash (never permanent delete). Pair with a confirmation gate such as fen's confirm_tools.
+  enableDriveTrash: process.env.DRIVE_ENABLE_TRASH === "true",
 };
 
-export const SCOPES = [
-  "https://www.googleapis.com/auth/gmail.modify",
-  "https://www.googleapis.com/auth/calendar",
-  "https://www.googleapis.com/auth/documents",
-  "https://www.googleapis.com/auth/spreadsheets",
-  "https://www.googleapis.com/auth/drive.readonly",
-];
+// Drive write mode adds drive.file next to drive.readonly: Google then lets this app write only
+// to files and folders it created itself, while it can still read everything. drive.file can
+// create items inside existing shared-drive folders (tested 2026-12-03 in OAuth Playground).
+// Deletion, trashing and sharing changes are also refused in drive-guard.ts.
+export function scopesFor(options: { enableDriveWrite?: boolean } = {}): string[] {
+  return [
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/calendar",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive.readonly",
+    ...(options.enableDriveWrite ? ["https://www.googleapis.com/auth/drive.file"] : []),
+  ];
+}
+
+export const SCOPES = scopesFor(flags);
 
 export type NetworkConfig = {
   transport: "https" | "http";

@@ -132,9 +132,13 @@ test("remote isolation remains enforced when all Google write flags are enabled"
     for (const name of ["gmail_bulk_modify_labels", "gmail_create_draft", "gmail_send_message", "calendar_create_event", "docs_create_document", "sheets_write_values"]) {
       assert.ok(names.includes(name), `${name} should retain its write flag`);
     }
-    for (const name of ["setup_auth", "setup_add_account", "drive_download_file", "gmail_download_attachments", "gmail_bulk_export"]) {
+    for (const name of ["setup_auth", "setup_add_account", "gmail_download_attachments", "gmail_bulk_export"]) {
       assert.ok(!names.includes(name), `${name} must remain local only`);
     }
+    // Remote drive_download_file returns the file instead of writing on the server: no path argument.
+    const download = (await client.listTools()).tools.find((tool) => tool.name === "drive_download_file");
+    assert.ok(download);
+    assert.ok(!("dest_path" in (download.inputSchema.properties ?? {})));
   } finally {
     await client.close();
   }
