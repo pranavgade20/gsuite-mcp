@@ -266,10 +266,10 @@ Cell values may be strings, numbers, booleans, or `null`. `null` skips a cell; `
 - `drive_create_folder` — create a folder inside an existing folder
 - `drive_upload_file` — upload a new file from base64 content (up to 25 MB); never overwrites
 - `drive_save_gmail_attachment` — copy a Gmail attachment straight into a Drive folder as a new file
-- `drive_rename_file` — change a file or folder name only
-- `drive_move_file` — move a file or folder to another folder in the same drive
+- `drive_rename_file` — change the name of a file or folder this server created
+- `drive_move_file` — move a file or folder this server created to another folder in the same drive
 
-There are no delete, trash, content-overwrite or sharing tools. As a second layer, every account's OAuth client refuses Drive API `DELETE` requests, trash endpoints, `trashed: true` updates and non-GET permission requests before they leave the process (`src/drive-guard.ts`). Write mode needs the full `drive` scope (`drive.file` cannot add files to folders the app didn't create), so re-authorize accounts after enabling it. Revisions and the Drive audit log record every change.
+There are no delete, trash, content-overwrite or sharing tools. As a second layer, every account's OAuth client refuses Drive API `DELETE` requests, trash endpoints, `trashed: true` updates and non-GET permission requests before they leave the process (`src/drive-guard.ts`). Write mode adds the `drive.file` scope next to `drive.readonly`: Google then lets this server write only to files and folders it created (it can still create them inside existing folders, including shared drives), so rename and move work only on those. Re-authorize accounts after enabling it. Revisions and the Drive audit log record every change.
 
 ## Scopes
 
@@ -277,7 +277,8 @@ There are no delete, trash, content-overwrite or sharing tools. As a second laye
 - `https://www.googleapis.com/auth/calendar`
 - `https://www.googleapis.com/auth/documents`
 - `https://www.googleapis.com/auth/spreadsheets`
-- `https://www.googleapis.com/auth/drive.readonly`, or `https://www.googleapis.com/auth/drive` when `DRIVE_ENABLE_WRITE=true` (deletion and sharing are blocked in code, not by the scope)
+- `https://www.googleapis.com/auth/drive.readonly`
+- `https://www.googleapis.com/auth/drive.file`, only when `DRIVE_ENABLE_WRITE=true` (write access limited to files this server created; deletion and sharing are also blocked in code)
 
 Gmail has no scope that grants drafts without also granting send. Send is gated at the *tool* layer, not the scope layer — Google's own official MCP makes the same tradeoff.
 

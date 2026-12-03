@@ -19,17 +19,18 @@ export const flags = {
   enableDriveWrite: process.env.DRIVE_ENABLE_WRITE === "true",
 };
 
-// Drive write tools need the full `drive` scope (drive.file can't add to folders the app didn't
-// create). Deletion, trashing and sharing changes are refused in drive-guard.ts instead.
+// Drive write mode adds drive.file next to drive.readonly: Google then lets this app write only
+// to files and folders it created itself, while it can still read everything. drive.file can
+// create items inside existing shared-drive folders (tested 2026-12-03 in OAuth Playground).
+// Deletion, trashing and sharing changes are also refused in drive-guard.ts.
 export function scopesFor(options: { enableDriveWrite?: boolean } = {}): string[] {
   return [
     "https://www.googleapis.com/auth/gmail.modify",
     "https://www.googleapis.com/auth/calendar",
     "https://www.googleapis.com/auth/documents",
     "https://www.googleapis.com/auth/spreadsheets",
-    options.enableDriveWrite
-      ? "https://www.googleapis.com/auth/drive"
-      : "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+    ...(options.enableDriveWrite ? ["https://www.googleapis.com/auth/drive.file"] : []),
   ];
 }
 

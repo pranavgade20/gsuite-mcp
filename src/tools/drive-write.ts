@@ -6,6 +6,7 @@ import { accountEmailSchema, accountFor } from "./common.js";
 import { parseDriveFileId } from "./drive.js";
 
 // Drive write tools: create folders, upload files, save Gmail attachments, rename and move.
+// Under the drive.file scope, rename and move only work on items this app created.
 // Deliberately no delete, trash, content overwrite or sharing tools; drive-guard.ts also refuses
 // those requests at the HTTP layer.
 
@@ -161,7 +162,7 @@ export function registerDriveWriteTools(server: McpServer): void {
 
   server.tool(
     "drive_rename_file",
-    "Rename a Drive file or folder (name only; content, location and sharing are unchanged). Available only when DRIVE_ENABLE_WRITE=true.",
+    "Rename a Drive file or folder that this connector created (Google refuses others under the drive.file scope). Name only; content, location and sharing are unchanged. Available only when DRIVE_ENABLE_WRITE=true.",
     { email: accountEmailSchema, file_id_or_url: itemSchema, name: nameSchema },
     async ({ email, file_id_or_url, name }) => {
       const account = accountFor(email);
@@ -178,7 +179,7 @@ export function registerDriveWriteTools(server: McpServer): void {
 
   server.tool(
     "drive_move_file",
-    "Move a Drive file or folder into another folder in the same drive (same shared drive, or both in My Drive). Available only when DRIVE_ENABLE_WRITE=true.",
+    "Move a Drive file or folder that this connector created into another folder in the same drive (same shared drive, or both in My Drive); Google refuses files it didn't create. Available only when DRIVE_ENABLE_WRITE=true.",
     { email: accountEmailSchema, file_id_or_url: itemSchema, new_parent_id_or_url: itemSchema },
     async ({ email, file_id_or_url, new_parent_id_or_url }) => {
       const account = accountFor(email);

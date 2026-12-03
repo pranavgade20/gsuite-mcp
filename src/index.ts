@@ -10,7 +10,7 @@ async function main(): Promise<void> {
   await initAuth();
   console.error(
     `[gmail-mcp] Drive write tools ${flags.enableDriveWrite ? "ENABLED (no delete, trash or sharing)" : "disabled"} ` +
-      "(set DRIVE_ENABLE_WRITE=true to enable; needs the drive scope, so re-authorize accounts)",
+      "(set DRIVE_ENABLE_WRITE=true to enable; adds the drive.file scope, so re-authorize accounts)",
   );
   console.error(
     `[gmail-mcp] Gmail write tools ${flags.enableGmailWrite ? "ENABLED" : "disabled"} ` +

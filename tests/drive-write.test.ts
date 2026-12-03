@@ -9,12 +9,12 @@ import { scopesFor } from "../src/config.js";
 import { assertDriveRequestAllowed, guardDriveRequests } from "../src/drive-guard.js";
 import { MAX_UPLOAD_BYTES, registerDriveWriteTools, uploadToFolder } from "../src/tools/drive-write.js";
 
-test("write mode switches drive.readonly for drive; read mode keeps read-only", () => {
-  assert.ok(scopesFor().includes("https://www.googleapis.com/auth/drive.readonly"));
-  assert.ok(!scopesFor().includes("https://www.googleapis.com/auth/drive"));
-  const write = scopesFor({ enableDriveWrite: true });
-  assert.ok(write.includes("https://www.googleapis.com/auth/drive"));
-  assert.ok(!write.includes("https://www.googleapis.com/auth/drive.readonly"));
+test("write mode adds drive.file next to drive.readonly and never asks for full drive", () => {
+  assert.deepEqual(scopesFor().filter((scope) => scope.includes("/drive")), ["https://www.googleapis.com/auth/drive.readonly"]);
+  assert.deepEqual(scopesFor({ enableDriveWrite: true }).filter((scope) => scope.includes("/drive")), [
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive.file",
+  ]);
 });
 
 test("guard refuses deletion, trash and sharing changes but allows normal Drive calls", () => {
