@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { scopesFor } from "../src/config.js";
 import { assertDriveRequestAllowed, guardDriveRequests, TRASH_HEADER } from "../src/drive-guard.js";
-import { MAX_UPLOAD_BYTES, registerDriveWriteTools, uploadToFolder } from "../src/tools/drive-write.js";
+import { MAX_BATCH, MAX_UPLOAD_BYTES, registerDriveWriteTools, runBatch, uploadToFolder } from "../src/tools/drive-write.js";
 
 test("write mode adds drive.file next to drive.readonly and never asks for full drive", () => {
   assert.deepEqual(scopesFor().filter((scope) => scope.includes("/drive")), ["https://www.googleapis.com/auth/drive.readonly"]);
@@ -75,7 +75,7 @@ test("write tools are add/rename/move only unless trash is enabled", async () =>
   await trashClient.connect(ta);
   try {
     const names = (await trashClient.listTools()).tools.map((tool) => tool.name);
-    assert.ok(names.includes("drive_trash_file"));
+    assert.ok(names.includes("drive_trash_file") && names.includes("drive_trash_files"));
     assert.ok(!names.some((name) => /delete|share|permission/.test(name)));
   } finally { await trashClient.close(); }
 
@@ -88,7 +88,7 @@ test("write tools are add/rename/move only unless trash is enabled", async () =>
   try {
     const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
     assert.deepEqual(names, [
-      "drive_create_folder", "drive_move_file", "drive_rename_file", "drive_save_gmail_attachment", "drive_upload_file",
+      "drive_batch", "drive_create_folder", "drive_move_file", "drive_rename_file", "drive_save_gmail_attachment", "drive_upload_file",
     ]);
     for (const name of names) assert.doesNotMatch(name, /delete|trash|share|permission/);
   } finally { await client.close(); }
@@ -126,4 +126,38 @@ test("trash is only possible through the marked request, and only when enabled",
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, "PATCH");
   assert.ok(!JSON.stringify(calls[0].headers ?? {}).toLowerCase().includes(TRASH_HEADER), "marker header is not sent to Google");
+});
+
+test("batches run every item in order, report failures, and can stop early", async () => {
+  const seen: number[] = [];
+  const work = async (n: number) => { seen.push(n); if (n === 2) throw new Error("boom"); return n * 10; };
+  const all = await runBatch([1, 2, 3], work);
+  assert.deepEqual(seen, [1, 2, 3]);
+  assert.deepEqual([all.total, all.succeeded, all.failed, all.skipped], [3, 2, 1, 0]);
+  assert.deepEqual(all.results[1], { index: 1, ok: false, error: "boom" });
+  seen.length = 0;
+  const stopped = await runBatch([1, 2, 3], work, true);
+  assert.deepEqual(seen, [1, 2]);
+  assert.deepEqual([stopped.succeeded, stopped.failed, stopped.skipped], [1, 1, 1]);
+});
+
+test("drive_batch rejects unknown actions, extra fields and oversized lists before doing anything", async () => {
+  const server = new McpServer({ name: "t", version: "1" });
+  registerDriveWriteTools(server);
+  const client = new Client({ name: "c", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(b);
+  await client.connect(a);
+  try {
+    for (const operations of [
+      [{ action: "delete", file_id_or_url: "abc" }],
+      [{ action: "trash", file_id_or_url: "abc" }],
+      [{ action: "rename", file_id_or_url: "abc", name: "x", trashed: true }],
+      [],
+      Array.from({ length: MAX_BATCH + 1 }, () => ({ action: "rename", file_id_or_url: "abc", name: "x" })),
+    ]) {
+      const result = await client.callTool({ name: "drive_batch", arguments: { operations } });
+      assert.equal(result.isError, true, JSON.stringify(operations).slice(0, 80));
+    }
+  } finally { await client.close(); }
 });

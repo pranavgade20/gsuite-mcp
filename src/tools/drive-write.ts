@@ -76,25 +76,110 @@ function findAttachments(part: gmail_v1.Schema$MessagePart | undefined, out: Att
   return out;
 }
 
+type Clients = { drive: drive_v3.Drive; gmail: gmail_v1.Gmail };
+export const MAX_BATCH = 100;
+
+async function createFolder({ drive }: Clients, name: string, parentInput: string) {
+  const parentId = parseDriveFileId(parentInput);
+  await getParentFolder(drive, parentId);
+  const { data } = await drive.files.create({
+    supportsAllDrives: true,
+    fields: WRITE_FIELDS,
+    requestBody: { name: cleanName(name), mimeType: FOLDER_MIME_TYPE, parents: [parentId] },
+  });
+  return data;
+}
+
+async function saveGmailAttachment(
+  { drive, gmail }: Clients,
+  messageId: string,
+  filename: string | undefined,
+  parentInput: string,
+  name: string | undefined,
+) {
+  const message = await gmail.users.messages.get({ userId: "me", id: messageId, format: "full" });
+  const attachments = findAttachments(message.data.payload ?? undefined);
+  const matches = filename ? attachments.filter((a) => a.filename === filename) : attachments;
+  if (matches.length !== 1) {
+    throw new Error(
+      `Found ${matches.length} matching attachments; available: ${attachments.map((a) => a.filename).join(", ") || "none"}`,
+    );
+  }
+  const attachment = matches[0];
+  const body = await gmail.users.messages.attachments.get({ userId: "me", messageId, id: attachment.attachmentId });
+  if (!body.data.data) throw new Error("Gmail returned an empty attachment");
+  const file = await uploadToFolder(drive, parseDriveFileId(parentInput), name ?? attachment.filename,
+    attachment.mimeType, Buffer.from(body.data.data, "base64url"));
+  return { source: { message_id: messageId, filename: attachment.filename }, file };
+}
+
+async function renameFile({ drive }: Clients, fileInput: string, name: string) {
+  const { data } = await drive.files.update({
+    fileId: parseDriveFileId(fileInput),
+    supportsAllDrives: true,
+    fields: WRITE_FIELDS,
+    requestBody: { name: cleanName(name) },
+  });
+  return data;
+}
+
+async function moveFile({ drive }: Clients, fileInput: string, parentInput: string) {
+  const fileId = parseDriveFileId(fileInput);
+  const parentId = parseDriveFileId(parentInput);
+  const { data: current } = await drive.files.get({ fileId, supportsAllDrives: true, fields: "id,parents,driveId" });
+  const parent = await getParentFolder(drive, parentId);
+  if ((current.driveId ?? null) !== (parent.driveId ?? null)) {
+    throw new Error("Moves between drives are not allowed; the destination must be in the same drive");
+  }
+  const { data } = await drive.files.update({
+    fileId,
+    supportsAllDrives: true,
+    addParents: parentId,
+    removeParents: (current.parents ?? []).filter((id) => id !== parentId).join(",") || undefined,
+    fields: WRITE_FIELDS,
+    requestBody: {},
+  });
+  return data;
+}
+
+async function trashFile({ drive }: Clients, fileInput: string) {
+  const { data } = await drive.files.update(
+    { fileId: parseDriveFileId(fileInput), supportsAllDrives: true, fields: WRITE_FIELDS + ",trashed", requestBody: { trashed: true } },
+    { headers: { [TRASH_HEADER]: "1" } },
+  );
+  return data;
+}
+
+// Runs items one at a time and keeps going after a failure, so one bad item doesn't lose the rest.
+export async function runBatch<T>(items: T[], run: (item: T) => Promise<unknown>, stopOnError = false) {
+  const results: Array<{ index: number; ok: boolean; result?: unknown; error?: string }> = [];
+  for (const [index, item] of items.entries()) {
+    try {
+      results.push({ index, ok: true, result: await run(item) });
+    } catch (error) {
+      results.push({ index, ok: false, error: error instanceof Error ? error.message.slice(0, 500) : "Failed" });
+      if (stopOnError) break;
+    }
+  }
+  const succeeded = results.filter((r) => r.ok).length;
+  return { total: items.length, succeeded, failed: results.length - succeeded, skipped: items.length - results.length, results };
+}
+
 export function registerDriveWriteTools(server: McpServer, enableTrash = false): void {
   const itemSchema = z.string().describe("A Google Drive file/folder ID or a Google Drive URL");
   const nameSchema = z.string().min(1).max(255);
+  const clients = (email?: string) => {
+    const account = accountFor(email);
+    return { account, drive: google.drive({ version: "v3", auth: account.client }), gmail: google.gmail({ version: "v1", auth: account.client }) };
+  };
 
   server.tool(
     "drive_create_folder",
     "Create a folder inside an existing Drive folder (My Drive or a shared drive). Returns the new folder; it does not reuse an existing folder with the same name, so check with drive_list_folder first. Available only when DRIVE_ENABLE_WRITE=true.",
     { email: accountEmailSchema, name: nameSchema, parent_id_or_url: itemSchema },
     async ({ email, name, parent_id_or_url }) => {
-      const account = accountFor(email);
-      const drive = google.drive({ version: "v3", auth: account.client });
-      const parentId = parseDriveFileId(parent_id_or_url);
-      await getParentFolder(drive, parentId);
-      const { data } = await drive.files.create({
-        supportsAllDrives: true,
-        fields: WRITE_FIELDS,
-        requestBody: { name: cleanName(name), mimeType: FOLDER_MIME_TYPE, parents: [parentId] },
-      });
-      return asText({ account_email: account.email, folder: data });
+      const c = clients(email);
+      return asText({ account_email: c.account.email, folder: await createFolder(c, name, parent_id_or_url) });
     },
   );
 
@@ -109,18 +194,17 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
       content_base64: z.string().min(1),
     },
     async ({ email, name, parent_id_or_url, mime_type, content_base64 }) => {
-      const account = accountFor(email);
-      const drive = google.drive({ version: "v3", auth: account.client });
+      const c = clients(email);
       const content = Buffer.from(content_base64.replace(/\s+/g, ""), "base64");
       if (content.length === 0) throw new Error("content_base64 decoded to an empty file");
-      const file = await uploadToFolder(drive, parseDriveFileId(parent_id_or_url), name, mime_type, content);
-      return asText({ account_email: account.email, file });
+      const file = await uploadToFolder(c.drive, parseDriveFileId(parent_id_or_url), name, mime_type, content);
+      return asText({ account_email: c.account.email, file });
     },
   );
 
   server.tool(
     "drive_save_gmail_attachment",
-    "Copy an attachment from a Gmail message of this account straight into an existing Drive folder as a new file (content never passes through the agent). Pick the attachment by filename when the message has more than one. Available only when DRIVE_ENABLE_WRITE=true.",
+    "Copy an attachment from a Gmail message of this account straight into an existing Drive folder as a new file (content never passes through the agent). Pick the attachment by filename when the message has more than one. For several, use drive_batch. Available only when DRIVE_ENABLE_WRITE=true.",
     {
       email: accountEmailSchema,
       message_id: z.string().min(1).describe("Gmail message ID (from gmail_search)"),
@@ -129,35 +213,8 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
       name: nameSchema.optional().describe("New file name; default the attachment's filename"),
     },
     async ({ email, message_id, attachment_filename, parent_id_or_url, name }) => {
-      const account = accountFor(email);
-      const gmail = google.gmail({ version: "v1", auth: account.client });
-      const drive = google.drive({ version: "v3", auth: account.client });
-      const message = await gmail.users.messages.get({ userId: "me", id: message_id, format: "full" });
-      const attachments = findAttachments(message.data.payload ?? undefined);
-      const matches = attachment_filename
-        ? attachments.filter((a) => a.filename === attachment_filename)
-        : attachments;
-      if (matches.length !== 1) {
-        throw new Error(
-          `Found ${matches.length} matching attachments; available: ${attachments.map((a) => a.filename).join(", ") || "none"}`,
-        );
-      }
-      const attachment = matches[0];
-      const body = await gmail.users.messages.attachments.get({
-        userId: "me",
-        messageId: message_id,
-        id: attachment.attachmentId,
-      });
-      if (!body.data.data) throw new Error("Gmail returned an empty attachment");
-      const content = Buffer.from(body.data.data, "base64url");
-      const file = await uploadToFolder(
-        drive,
-        parseDriveFileId(parent_id_or_url),
-        name ?? attachment.filename,
-        attachment.mimeType,
-        content,
-      );
-      return asText({ account_email: account.email, source: { message_id, filename: attachment.filename }, file });
+      const c = clients(email);
+      return asText({ account_email: c.account.email, ...await saveGmailAttachment(c, message_id, attachment_filename, parent_id_or_url, name) });
     },
   );
 
@@ -166,15 +223,8 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
     "Rename a Drive file or folder that this connector created (Google refuses others under the drive.file scope). Name only; content, location and sharing are unchanged. Available only when DRIVE_ENABLE_WRITE=true.",
     { email: accountEmailSchema, file_id_or_url: itemSchema, name: nameSchema },
     async ({ email, file_id_or_url, name }) => {
-      const account = accountFor(email);
-      const drive = google.drive({ version: "v3", auth: account.client });
-      const { data } = await drive.files.update({
-        fileId: parseDriveFileId(file_id_or_url),
-        supportsAllDrives: true,
-        fields: WRITE_FIELDS,
-        requestBody: { name: cleanName(name) },
-      });
-      return asText({ account_email: account.email, file: data });
+      const c = clients(email);
+      return asText({ account_email: c.account.email, file: await renameFile(c, file_id_or_url, name) });
     },
   );
 
@@ -183,43 +233,65 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
     "Move a Drive file or folder that this connector created into another folder in the same drive (same shared drive, or both in My Drive); Google refuses files it didn't create. Available only when DRIVE_ENABLE_WRITE=true.",
     { email: accountEmailSchema, file_id_or_url: itemSchema, new_parent_id_or_url: itemSchema },
     async ({ email, file_id_or_url, new_parent_id_or_url }) => {
-      const account = accountFor(email);
-      const drive = google.drive({ version: "v3", auth: account.client });
-      const fileId = parseDriveFileId(file_id_or_url);
-      const parentId = parseDriveFileId(new_parent_id_or_url);
-      const { data: current } = await drive.files.get({
-        fileId,
-        supportsAllDrives: true,
-        fields: "id,parents,driveId",
-      });
-      const parent = await getParentFolder(drive, parentId);
-      if ((current.driveId ?? null) !== (parent.driveId ?? null)) {
-        throw new Error("Moves between drives are not allowed; the destination must be in the same drive");
-      }
-      const { data } = await drive.files.update({
-        fileId,
-        supportsAllDrives: true,
-        addParents: parentId,
-        removeParents: (current.parents ?? []).filter((id) => id !== parentId).join(",") || undefined,
-        fields: WRITE_FIELDS,
-        requestBody: {},
-      });
-      return asText({ account_email: account.email, file: data });
+      const c = clients(email);
+      return asText({ account_email: c.account.email, file: await moveFile(c, file_id_or_url, new_parent_id_or_url) });
     },
   );
 
-  if (enableTrash) server.tool(
-    "drive_trash_file",
-    "Move a Drive file or folder that this connector created to the trash (recoverable for 30 days; never deleted permanently). A person must confirm each call. Available only when DRIVE_ENABLE_TRASH=true.",
-    { email: accountEmailSchema, file_id_or_url: itemSchema },
-    async ({ email, file_id_or_url }) => {
-      const account = accountFor(email);
-      const drive = google.drive({ version: "v3", auth: account.client });
-      const { data } = await drive.files.update(
-        { fileId: parseDriveFileId(file_id_or_url), supportsAllDrives: true, fields: WRITE_FIELDS + ",trashed", requestBody: { trashed: true } },
-        { headers: { [TRASH_HEADER]: "1" } },
-      );
-      return asText({ account_email: account.email, file: data, note: "In the trash; restore it from Drive's Trash within 30 days." });
+  const operation = z.discriminatedUnion("action", [
+    z.object({ action: z.literal("create_folder"), name: nameSchema, parent_id_or_url: itemSchema }).strict(),
+    z.object({
+      action: z.literal("save_gmail_attachment"),
+      message_id: z.string().min(1),
+      attachment_filename: z.string().optional(),
+      parent_id_or_url: itemSchema,
+      name: nameSchema.optional(),
+    }).strict(),
+    z.object({ action: z.literal("rename"), file_id_or_url: itemSchema, name: nameSchema }).strict(),
+    z.object({ action: z.literal("move"), file_id_or_url: itemSchema, new_parent_id_or_url: itemSchema }).strict(),
+  ]);
+  server.tool(
+    "drive_batch",
+    `Run up to ${MAX_BATCH} Drive write operations in one call, in order: create_folder, save_gmail_attachment, rename (own files) and move (own files, same drive). Each item reports ok/error; later items still run after a failure unless stop_on_error is true. No delete or trash. For long lists, write the operations to a file and pass them with read_from. Available only when DRIVE_ENABLE_WRITE=true.`,
+    {
+      email: accountEmailSchema,
+      operations: z.array(operation).min(1).max(MAX_BATCH),
+      stop_on_error: z.boolean().optional().describe("Default false"),
+    },
+    async ({ email, operations, stop_on_error }) => {
+      const c = clients(email);
+      const summary = await runBatch(operations, (op) => {
+        switch (op.action) {
+          case "create_folder": return createFolder(c, op.name, op.parent_id_or_url);
+          case "save_gmail_attachment": return saveGmailAttachment(c, op.message_id, op.attachment_filename, op.parent_id_or_url, op.name);
+          case "rename": return renameFile(c, op.file_id_or_url, op.name);
+          case "move": return moveFile(c, op.file_id_or_url, op.new_parent_id_or_url);
+        }
+      }, stop_on_error ?? false);
+      return asText({ account_email: c.account.email, ...summary });
     },
   );
+
+  if (enableTrash) {
+    server.tool(
+      "drive_trash_file",
+      "Move a Drive file or folder that this connector created to the trash (recoverable for 30 days; never deleted permanently). A person must confirm each call. Available only when DRIVE_ENABLE_TRASH=true.",
+      { email: accountEmailSchema, file_id_or_url: itemSchema },
+      async ({ email, file_id_or_url }) => {
+        const c = clients(email);
+        return asText({ account_email: c.account.email, file: await trashFile(c, file_id_or_url),
+          note: "In the trash; restore it from Drive's Trash within 30 days." });
+      },
+    );
+    server.tool(
+      "drive_trash_files",
+      `Move up to ${MAX_BATCH} Drive files or folders that this connector created to the trash in one call (recoverable for 30 days; never deleted permanently). A person confirms the whole list once. Each item reports ok/error. Available only when DRIVE_ENABLE_TRASH=true.`,
+      { email: accountEmailSchema, file_ids_or_urls: z.array(itemSchema).min(1).max(MAX_BATCH) },
+      async ({ email, file_ids_or_urls }) => {
+        const c = clients(email);
+        return asText({ account_email: c.account.email, ...await runBatch(file_ids_or_urls, (id) => trashFile(c, id)),
+          note: "Trashed items can be restored from Drive's Trash within 30 days." });
+      },
+    );
+  }
 }
