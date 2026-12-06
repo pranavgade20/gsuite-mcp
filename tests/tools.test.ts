@@ -12,6 +12,7 @@ import { registerGmailReadTools } from "../src/tools/gmail-read.js";
 import { registerGmailSendTools } from "../src/tools/gmail-send.js";
 import { registerSetupTools } from "../src/tools/setup.js";
 import { registerSheetsTools } from "../src/tools/sheets.js";
+import { registerFormsTools } from "../src/tools/forms.js";
 import { flags } from "../src/config.js";
 import { createMcpServer } from "../src/server.js";
 
@@ -26,6 +27,7 @@ test("all Google service tools expose account selection", async () => {
   registerDocsTools(server, true);
   registerDriveTools(server);
   registerSheetsTools(server, true);
+  registerFormsTools(server, true);
 
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -52,6 +54,8 @@ test("all Google service tools expose account selection", async () => {
     for (const name of [
       "sheets_get_spreadsheet", "sheets_read_values", "sheets_create_spreadsheet",
       "sheets_write_values", "sheets_append_values", "sheets_clear_values", "sheets_batch_update",
+      "forms_get_form", "forms_list_responses", "forms_get_response",
+      "forms_create_form", "forms_batch_update", "forms_set_publish_settings",
     ]) assert.ok(names.includes(name), `${name} should be registered`);
 
     const serviceTools = result.tools.filter((tool) => !tool.name.startsWith("setup_"));
@@ -76,6 +80,7 @@ test("mutating tools are absent when write flags are disabled", async () => {
   registerDocsTools(server);
   registerDriveTools(server);
   registerSheetsTools(server);
+  registerFormsTools(server);
 
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -92,6 +97,8 @@ test("mutating tools are absent when write flags are disabled", async () => {
       "drive_list_folder",
       "sheets_get_spreadsheet",
       "sheets_read_values",
+      "forms_get_form",
+      "forms_list_responses",
     ]) {
       assert.ok(names.includes(readTool), `${readTool} should remain available`);
     }
@@ -107,6 +114,9 @@ test("mutating tools are absent when write flags are disabled", async () => {
       "sheets_append_values",
       "sheets_clear_values",
       "sheets_batch_update",
+      "forms_create_form",
+      "forms_batch_update",
+      "forms_set_publish_settings",
     ]) {
       assert.ok(!names.includes(writeTool), `${writeTool} should require its write flag`);
     }

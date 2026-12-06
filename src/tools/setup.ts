@@ -63,7 +63,7 @@ export function registerSetupTools(server: McpServer, allowAuthorization = true)
 
   if (allowAuthorization) server.tool(
     "setup_auth",
-    "Authorize the first Google account or reauthorize an existing one. Call without `url_or_code` to begin, then call again with the post-consent localhost URL/code to finish. Requests Gmail, Calendar, read/write Google Docs and Sheets, and read-only Google Drive access. Existing accounts must reauthorize to grant newly added scopes.",
+    "Authorize the first Google account or reauthorize an existing one. Call without `url_or_code` to begin, then call again with the post-consent localhost URL/code to finish. Requests Gmail, Calendar, read/write Google Docs and Sheets, Google Forms (and their responses, read-only), and read-only Google Drive access. Existing accounts must reauthorize to grant newly added scopes.",
     authSchema,
     authHandler,
   );

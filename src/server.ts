@@ -10,6 +10,7 @@ import { registerDocsTools } from "./tools/docs.js";
 import { registerDriveTools } from "./tools/drive.js";
 import { registerDriveWriteTools } from "./tools/drive-write.js";
 import { registerSheetsTools } from "./tools/sheets.js";
+import { registerFormsTools } from "./tools/forms.js";
 
 // Each HTTP request owns its MCP server/transport. Google clients and token
 // persistence stay in auth.ts and are shared only within this trusted process.
@@ -24,6 +25,7 @@ export function createMcpServer({ remote = false } = {}): McpServer {
   registerDriveTools(server, !remote);
   if (flags.enableDriveWrite) registerDriveWriteTools(server, flags.enableDriveTrash);
   registerSheetsTools(server, flags.enableSheetsWrite);
+  registerFormsTools(server, flags.enableFormsWrite);
   if (flags.enableSend) registerGmailSendTools(server);
   return server;
 }
