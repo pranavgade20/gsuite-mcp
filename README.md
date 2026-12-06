@@ -1,15 +1,16 @@
 # gsuite-mcp
 
-MCP server for Gmail, Google Calendar, Google Docs, Google Sheets, and Google Drive. Supports multiple Google accounts. TypeScript, local stdio or authenticated Streamable HTTP over HTTPS.
+MCP server for Gmail, Google Calendar, Google Docs, Google Sheets, Google Forms, and Google Drive. Supports multiple Google accounts. TypeScript, local stdio or authenticated Streamable HTTP over HTTPS.
 
 ## Design
 
-- **Writes are explicitly gated.** OAuth grants write-capable scopes, but mutating tools are only registered when their environment flags are enabled: `GMAIL_ENABLE_WRITE`, `GMAIL_ENABLE_SEND`, `CALENDAR_ENABLE_WRITE`, `DOCS_ENABLE_WRITE`, and `SHEETS_ENABLE_WRITE`. All default to disabled.
+- **Writes are explicitly gated.** OAuth grants write-capable scopes, but mutating tools are only registered when their environment flags are enabled: `GMAIL_ENABLE_WRITE`, `GMAIL_ENABLE_SEND`, `CALENDAR_ENABLE_WRITE`, `DOCS_ENABLE_WRITE`, `SHEETS_ENABLE_WRITE`, `FORMS_ENABLE_WRITE` and `DRIVE_ENABLE_WRITE`. All default to disabled.
 - **Proper RFC 5322 reply threading.** Pass `reply_to_message_id` to `gmail_create_draft` or `gmail_send_message` and the server fetches the source message, sets `In-Reply-To` / `References`, and reuses `threadId`.
 - **Bulk-first.** `gmail_bulk_export` dumps a query result (metadata + bodies + attachments) to a directory; `gmail_bulk_modify_labels` calls `batchModify` so 1000 messages cost one API call.
-- **Account-aware.** Add accounts without restarting the server. Every Gmail, Calendar, Docs, Sheets, and Drive tool accepts `email`; it is required when multiple accounts are configured and optional when there is only one.
+- **Account-aware.** Add accounts without restarting the server. Every Gmail, Calendar, Docs, Sheets, Forms, and Drive tool accepts `email`; it is required when multiple accounts are configured and optional when there is only one.
 - **Google Docs read/write.** Read complete document structures or plain text, create documents, insert/replace text, and apply advanced batch updates.
 - **Google Sheets read/write.** Inspect tabs and metadata, read multiple cell ranges, create spreadsheets, write or append values, clear cells, and apply formatting or structural updates. Value writes default to `RAW`; choose `USER_ENTERED` to interpret formulas and dates.
+- **Google Forms.** Read a form's questions and settings and list its responses. With `FORMS_ENABLE_WRITE=true`, create forms, add/edit/move/delete questions and settings through batch updates, and publish or close a form. Sharing is not changed.
 - **Google Drive browsing.** Browse My Drive and shared-drive folders, search with Drive query syntax, inspect metadata, read text content, and download/export files. Drive is read-only unless `DRIVE_ENABLE_WRITE=true`, which adds create-folder, upload, save-Gmail-attachment, rename and move tools; nothing in this server can delete, trash or re-share Drive files.
 - **Tokens stored under `~/.config/gmail-mcp/` with `0600`.** Refresh tokens are persisted on rotation. Override with `GMAIL_MCP_CONFIG_DIR=/some/path`.
 - **Remote credential isolation.** Run HTTPS on a trusted host or dedicated container. Google tokens stay there; agent containers connect to `/mcp` with a separate MCP access key. Remote clients cannot authorize accounts or write server files.
@@ -28,7 +29,7 @@ A Google account. That's it — the package ships with a default OAuth client, s
 
 If you'd rather run against your own Google Cloud project (separate quota, your own consent screen):
 
-1. Enable the Gmail API, Calendar API, Google Docs API, Google Sheets API, and Google Drive API on the project.
+1. Enable the Gmail API, Calendar API, Google Docs API, Google Sheets API, Google Forms API, and Google Drive API on the project.
 2. Configure the OAuth consent screen (External, Testing mode is fine — add yourself as a Test user).
 3. Create an **OAuth 2.0 Client ID** of type **Desktop app** and download the credentials JSON.
 4. Save it as `~/.config/gmail-mcp/oauth-client.json`. When present, this file overrides the bundled defaults.
@@ -138,7 +139,8 @@ Enable only the write surfaces you want exposed:
   "GMAIL_ENABLE_SEND": "true",
   "CALENDAR_ENABLE_WRITE": "true",
   "DOCS_ENABLE_WRITE": "true",
-  "SHEETS_ENABLE_WRITE": "true"
+  "SHEETS_ENABLE_WRITE": "true",
+  "FORMS_ENABLE_WRITE": "true"
 }
 ```
 
@@ -147,6 +149,7 @@ Enable only the write surfaces you want exposed:
 - `CALENDAR_ENABLE_WRITE` — event create/update/delete
 - `DOCS_ENABLE_WRITE` — document create, insert/replace text, and advanced batch updates
 - `SHEETS_ENABLE_WRITE` — spreadsheet creation, value writes/appends/clears, and advanced formatting or structural updates
+- `FORMS_ENABLE_WRITE` — form creation, question/settings batch updates, and publish settings; also swaps the `forms.body.readonly` scope for `forms.body`
 
 Restart the MCP server after changing environment flags so its tool list is rebuilt.
 
@@ -173,6 +176,12 @@ Existing installations should run `setup_auth` once again for each account to gr
 4. Check `setup_list_accounts` for the granted Sheets scope. A newly requested scope does not upgrade existing tokens automatically, and the account still needs edit permission on each target spreadsheet.
 
 See Google's [read authorization scopes](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets.values/batchGet#authorization-scopes) and [Sheets scopes](https://developers.google.com/workspace/sheets/api/scopes).
+
+### Adding Forms to an existing installation
+
+1. Enable the Google Forms API in the OAuth client's Google Cloud project, then build and restart the updated server.
+2. Run `setup_auth` again for each account: Forms needs its own scopes (`forms.body.readonly` or, with `FORMS_ENABLE_WRITE=true`, `forms.body`, plus `forms.responses.readonly`); `drive.readonly` is not enough for the Forms API.
+3. Check `setup_list_accounts` for the granted Forms scopes. The account still needs edit access to a form to read its responses or change it.
 
 ## Tool surface
 
@@ -261,6 +270,20 @@ Cell values may be strings, numbers, booleans, or `null`. `null` skips a cell; `
 - `drive_download_file` — download a blob file or export a Google Workspace file: to an absolute local path over stdio, or as an embedded file resource (up to 20 MB) in remote mode
 - `drive_list_shared_drives` — list shared drives accessible to the selected account
 
+**Google Forms (always on)**
+
+- `forms_get_form` — accept a form ID or editor URL; return title, settings, items with item/question IDs, `revisionId`, `responderUri`, publish state and linked response sheet
+- `forms_list_responses` — list responses (answers keyed by question ID), optionally `timestamp > ...` filtered, paginated
+- `forms_get_response` — fetch one response
+
+**Google Forms (only when `FORMS_ENABLE_WRITE=true`)**
+
+- `forms_create_form` — create a form with a title (the API takes nothing else at creation); returns its edit URL
+- `forms_batch_update` — Forms API requests: `createItem`, `updateItem`, `moveItem`, `deleteItem`, `updateFormInfo`, `updateSettings`; optional `required_revision_id` to avoid overwriting concurrent edits
+- `forms_set_publish_settings` — publish/unpublish and open/close a form to responses
+
+Find forms with `drive_search_files` and `query: "mimeType = 'application/vnd.google-apps.form'"`. Responder links (`/forms/d/e/...`, `forms.gle`) don't contain the form ID. Copying a form isn't supported: create one and rebuild its items from `forms_get_form`.
+
 **Google Drive (write, only with `DRIVE_ENABLE_WRITE=true`)**
 
 - `drive_create_folder` — create a folder inside an existing folder
@@ -279,6 +302,8 @@ There are no delete, content-overwrite or sharing tools. With `DRIVE_ENABLE_TRAS
 - `https://www.googleapis.com/auth/documents`
 - `https://www.googleapis.com/auth/spreadsheets`
 - `https://www.googleapis.com/auth/drive.readonly`
+- `https://www.googleapis.com/auth/forms.body.readonly`, or `forms.body` when `FORMS_ENABLE_WRITE=true` (edits any form the account can edit)
+- `https://www.googleapis.com/auth/forms.responses.readonly`
 - `https://www.googleapis.com/auth/drive.file`, only when `DRIVE_ENABLE_WRITE=true` (write access limited to files this server created; deletion and sharing are also blocked in code)
 
 Gmail has no scope that grants drafts without also granting send. Send is gated at the *tool* layer, not the scope layer — Google's own official MCP makes the same tradeoff.
