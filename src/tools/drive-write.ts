@@ -6,7 +6,7 @@ import { accountEmailSchema, accountFor } from "./common.js";
 import { parseDriveFileId } from "./drive.js";
 import { TRASH_HEADER } from "../drive-guard.js";
 
-// Drive write tools: create folders, upload files, save Gmail attachments, rename and move.
+// Drive write tools: create folders, upload files, save Gmail attachments, copy, rename and move.
 // Under the drive.file scope, rename and move only work on items this app created.
 // Deliberately no delete, trash, content overwrite or sharing tools; drive-guard.ts also refuses
 // those requests at the HTTP layer.
@@ -112,6 +112,25 @@ async function saveGmailAttachment(
   const file = await uploadToFolder(drive, parseDriveFileId(parentInput), name ?? attachment.filename,
     attachment.mimeType, Buffer.from(body.data.data, "base64url"));
   return { source: { message_id: messageId, filename: attachment.filename }, file };
+}
+
+// Copies any file the account can read (drive.readonly) into a folder as a new file; the copy is
+// this app's own file (drive.file), so it can be renamed, moved or edited afterwards. Folders
+// can't be copied by the Drive API. The copy takes the destination's sharing, not the source's.
+export async function copyFile({ drive }: Pick<Clients, "drive">, fileInput: string, parentInput: string, name?: string) {
+  const fileId = parseDriveFileId(fileInput);
+  const parentId = parseDriveFileId(parentInput);
+  const { data: source } = await drive.files.get({ fileId, supportsAllDrives: true, fields: "id,name,mimeType,trashed" });
+  if (source.mimeType === FOLDER_MIME_TYPE) throw new Error("Folders can't be copied; create a folder and copy its files");
+  if (source.trashed) throw new Error(`File ${fileId} is in the trash`);
+  await getParentFolder(drive, parentId);
+  const { data } = await drive.files.copy({
+    fileId,
+    supportsAllDrives: true,
+    fields: WRITE_FIELDS,
+    requestBody: { name: cleanName(name ?? `Copy of ${source.name ?? fileId}`), parents: [parentId] },
+  });
+  return { source: { id: source.id, name: source.name }, file: data };
 }
 
 async function renameFile({ drive }: Clients, fileInput: string, name: string) {
@@ -220,6 +239,16 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
   );
 
   server.tool(
+    "drive_copy_file",
+    "Copy a Drive file this account can read (Doc, Sheet, Form, PDF... not a folder) into an existing folder, including a shared-drive folder, as a new file with a new name. The copy belongs to this connector, so it can be renamed, moved and edited afterwards; it takes the destination folder's sharing. Comments and suggestions are not copied. Available only when DRIVE_ENABLE_WRITE=true.",
+    { email: accountEmailSchema, file_id_or_url: itemSchema, parent_id_or_url: itemSchema, name: nameSchema.optional().describe("Default: \"Copy of <name>\"") },
+    async ({ email, file_id_or_url, parent_id_or_url, name }) => {
+      const c = clients(email);
+      return asText({ account_email: c.account.email, ...await copyFile(c, file_id_or_url, parent_id_or_url, name) });
+    },
+  );
+
+  server.tool(
     "drive_rename_file",
     "Rename a Drive file or folder that this connector created (Google refuses others under the drive.file scope). Name only; content, location and sharing are unchanged. Available only when DRIVE_ENABLE_WRITE=true.",
     { email: accountEmailSchema, file_id_or_url: itemSchema, name: nameSchema },
@@ -248,12 +277,13 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
       parent_id_or_url: itemSchema,
       name: nameSchema.optional(),
     }).strict(),
+    z.object({ action: z.literal("copy"), file_id_or_url: itemSchema, parent_id_or_url: itemSchema, name: nameSchema.optional() }).strict(),
     z.object({ action: z.literal("rename"), file_id_or_url: itemSchema, name: nameSchema }).strict(),
     z.object({ action: z.literal("move"), file_id_or_url: itemSchema, new_parent_id_or_url: itemSchema }).strict(),
   ]);
   server.tool(
     "drive_batch",
-    `Run up to ${MAX_BATCH} Drive write operations in one call, in order: create_folder, save_gmail_attachment, rename (own files) and move (own files, same drive). Each item reports ok/error; later items still run after a failure unless stop_on_error is true. No delete or trash. For long lists, write the operations to a file and pass them with read_from. Available only when DRIVE_ENABLE_WRITE=true.`,
+    `Run up to ${MAX_BATCH} Drive write operations in one call, in order: create_folder, save_gmail_attachment, copy, rename (own files) and move (own files, same drive). Each item reports ok/error; later items still run after a failure unless stop_on_error is true. No delete or trash. For long lists, write the operations to a file and pass them with read_from. Available only when DRIVE_ENABLE_WRITE=true.`,
     {
       email: accountEmailSchema,
       operations: z.array(operation).min(1).max(MAX_BATCH),
@@ -265,6 +295,7 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
         switch (op.action) {
           case "create_folder": return createFolder(c, op.name, op.parent_id_or_url);
           case "save_gmail_attachment": return saveGmailAttachment(c, op.message_id, op.attachment_filename, op.parent_id_or_url, op.name);
+          case "copy": return copyFile(c, op.file_id_or_url, op.parent_id_or_url, op.name);
           case "rename": return renameFile(c, op.file_id_or_url, op.name);
           case "move": return moveFile(c, op.file_id_or_url, op.new_parent_id_or_url);
         }
