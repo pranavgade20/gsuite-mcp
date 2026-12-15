@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { scopesFor } from "../src/config.js";
 import { assertDriveRequestAllowed, guardDriveRequests, TRASH_HEADER } from "../src/drive-guard.js";
-import { MAX_BATCH, MAX_UPLOAD_BYTES, registerDriveWriteTools, runBatch, uploadToFolder } from "../src/tools/drive-write.js";
+import { copyFile, MAX_BATCH, MAX_UPLOAD_BYTES, registerDriveWriteTools, runBatch, uploadToFolder } from "../src/tools/drive-write.js";
 
 test("write mode adds drive.file next to drive.readonly and never asks for full drive", () => {
   assert.deepEqual(scopesFor().filter((scope) => scope.includes("/drive")), ["https://www.googleapis.com/auth/drive.readonly"]);
@@ -88,7 +88,7 @@ test("write tools are add/rename/move only unless trash is enabled", async () =>
   try {
     const names = (await client.listTools()).tools.map((tool) => tool.name).sort();
     assert.deepEqual(names, [
-      "drive_batch", "drive_create_folder", "drive_move_file", "drive_rename_file", "drive_save_gmail_attachment", "drive_upload_file",
+      "drive_batch", "drive_copy_file", "drive_create_folder", "drive_move_file", "drive_rename_file", "drive_save_gmail_attachment", "drive_upload_file",
     ]);
     for (const name of names) assert.doesNotMatch(name, /delete|trash|share|permission/);
   } finally { await client.close(); }
@@ -176,4 +176,16 @@ test("upload's content is declared as base64 so a bridge can fill it from a bina
     const bad = await client.callTool({ name: "drive_upload_file", arguments: { name: "x", parent_id_or_url: "p", mime_type: "application/pdf", content_base64: "not base64!" } });
     assert.equal(bad.isError, true);
   } finally { await client.close(); }
+});
+
+test("copy reads the source, checks the folder, then POSTs files/<id>/copy with the new name and parent", async () => {
+  const { client, calls } = recordingClient();
+  const drive = google.drive({ version: "v3", auth: client });
+  const result = await copyFile({ drive }, "https://docs.google.com/document/d/file1/edit", "folder2", " AISB Ops Playbook - SF Mar 2027 ");
+  assert.equal(result.file.id, "file1"); // the stub answers by URL; the copy call is /files/file1/copy
+  assert.deepEqual(calls.map((c) => c.method), ["GET", "GET", "POST"]);
+  assert.match(calls[2].url, /\/drive\/v3\/files\/file1\/copy/);
+  assert.deepEqual(calls[2].data, { name: "AISB Ops Playbook - SF Mar 2027", parents: ["folder2"] });
+  assert.equal((calls[2].params as { supportsAllDrives?: boolean }).supportsAllDrives, true);
+  await assert.rejects(copyFile({ drive }, "folder1", "folder2"), /Folders can't be copied/);
 });
