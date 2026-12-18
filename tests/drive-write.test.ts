@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { scopesFor } from "../src/config.js";
 import { assertDriveRequestAllowed, guardDriveRequests, TRASH_HEADER } from "../src/drive-guard.js";
-import { copyFile, MAX_BATCH, MAX_UPLOAD_BYTES, registerDriveWriteTools, runBatch, uploadToFolder } from "../src/tools/drive-write.js";
+import { copyFile, googleTypeFor, MAX_BATCH, MAX_UPLOAD_BYTES, registerDriveWriteTools, runBatch, uploadToFolder } from "../src/tools/drive-write.js";
 
 test("write mode adds drive.file next to drive.readonly and never asks for full drive", () => {
   assert.deepEqual(scopesFor().filter((scope) => scope.includes("/drive")), ["https://www.googleapis.com/auth/drive.readonly"]);
@@ -48,7 +48,9 @@ function recordingClient(allowTrash = false) {
     const url = String(options.url);
     const data = url.includes("/files/folder1") || url.includes("/files/folder2")
       ? { id: "folder", mimeType: "application/vnd.google-apps.folder", driveId: "d1", capabilities: { canAddChildren: true } }
-      : url.includes("/files/file1") ? { id: "file1", parents: ["old"], driveId: "d1" } : { id: "new" };
+      : url.includes("/files/file1") ? { id: "file1", parents: ["old"], driveId: "d1" }
+      : url.includes("/files/deck1") ? { id: "deck1", name: "deck.pptx", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }
+      : { id: "new" };
     return { data, status: 200, headers: {}, config: options, statusText: "OK", request: { responseURL: url } };
   };
   client.setCredentials({ access_token: "test" });
@@ -188,4 +190,24 @@ test("copy reads the source, checks the folder, then POSTs files/<id>/copy with 
   assert.deepEqual(calls[2].data, { name: "AISB Ops Playbook - SF Mar 2027", parents: ["folder2"] });
   assert.equal((calls[2].params as { supportsAllDrives?: boolean }).supportsAllDrives, true);
   await assert.rejects(copyFile({ drive }, "folder1", "folder2"), /Folders can't be copied/);
+});
+
+test("convert_to_google: copy asks Drive for the Google type, upload refuses types Drive can't convert", async () => {
+  const { client, calls } = recordingClient();
+  const drive = google.drive({ version: "v3", auth: client });
+  await copyFile({ drive }, "deck1", "folder2", "Names & Faces", true);
+  const post = calls.find((c) => c.method === "POST")!;
+  assert.match(post.url, /\/files\/deck1\/copy/);
+  assert.deepEqual(post.data, { name: "Names & Faces", parents: ["folder2"], mimeType: "application/vnd.google-apps.presentation" });
+  assert.equal(googleTypeFor("application/vnd.openxmlformats-officedocument.wordprocessingml.document"), "application/vnd.google-apps.document");
+  assert.equal(googleTypeFor("text/csv"), "application/vnd.google-apps.spreadsheet");
+  await assert.rejects(uploadToFolder(drive, "folder1", "x", "application/pdf", Buffer.from("%PDF"), true), /Can't convert application\/pdf/);
+  const n = calls.length;
+  await uploadToFolder(drive, "folder1", "deck", "application/vnd.openxmlformats-officedocument.presentationml.presentation", Buffer.from("PK"), true);
+  assert.match(calls[n + 1].url, /\/upload\/drive\/v3\/files/);
+  // multipart body: metadata part asks for the Google type, media part keeps the Office type
+  const parts = (calls[n + 1].data as { _readableState: { buffer: Buffer[] } })._readableState.buffer;
+  const body = Buffer.concat(parts.map((b) => Buffer.from(b))).toString();
+  assert.match(body, /"mimeType":"application\/vnd\.google-apps\.presentation"/);
+  assert.match(body, /content-type: application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation/);
 });
