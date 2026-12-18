@@ -12,6 +12,29 @@ import { TRASH_HEADER } from "../drive-guard.js";
 // those requests at the HTTP layer.
 
 const FOLDER_MIME_TYPE = "application/vnd.google-apps.folder";
+
+// Office (and a few other) types Drive can convert to an editable Google file on upload or copy.
+export const CONVERT_TO_GOOGLE: Record<string, string> = {
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "application/vnd.google-apps.document",
+  "application/msword": "application/vnd.google-apps.document",
+  "application/rtf": "application/vnd.google-apps.document",
+  "text/plain": "application/vnd.google-apps.document",
+  "text/html": "application/vnd.google-apps.document",
+  "application/vnd.oasis.opendocument.text": "application/vnd.google-apps.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "application/vnd.google-apps.spreadsheet",
+  "application/vnd.ms-excel": "application/vnd.google-apps.spreadsheet",
+  "text/csv": "application/vnd.google-apps.spreadsheet",
+  "application/vnd.oasis.opendocument.spreadsheet": "application/vnd.google-apps.spreadsheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "application/vnd.google-apps.presentation",
+  "application/vnd.ms-powerpoint": "application/vnd.google-apps.presentation",
+  "application/vnd.oasis.opendocument.presentation": "application/vnd.google-apps.presentation",
+};
+
+export function googleTypeFor(mimeType: string): string {
+  const target = CONVERT_TO_GOOGLE[mimeType];
+  if (!target) throw new Error(`Can't convert ${mimeType} to a Google file; convertible types: ${Object.keys(CONVERT_TO_GOOGLE).join(", ")}`);
+  return target;
+}
 const WRITE_FIELDS = "id,name,mimeType,parents,driveId,size,webViewLink,createdTime,modifiedTime";
 // Base64 of this stays under the fen MCP bridge's 32 MiB message limit.
 export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
@@ -47,6 +70,7 @@ export async function uploadToFolder(
   name: string,
   mimeType: string,
   content: Buffer,
+  convertToGoogle = false,
 ) {
   if (content.length > MAX_UPLOAD_BYTES) {
     throw new Error(`File is ${content.length} bytes; the limit is ${MAX_UPLOAD_BYTES}`);
@@ -55,7 +79,8 @@ export async function uploadToFolder(
   const { data } = await drive.files.create({
     supportsAllDrives: true,
     fields: WRITE_FIELDS,
-    requestBody: { name: cleanName(name), parents: [parentId], mimeType },
+    // Asking for a Google type while sending Office bytes makes Drive convert the upload.
+    requestBody: { name: cleanName(name), parents: [parentId], mimeType: convertToGoogle ? googleTypeFor(mimeType) : mimeType },
     media: { mimeType, body: Readable.from(content) },
   });
   return data;
@@ -117,7 +142,7 @@ async function saveGmailAttachment(
 // Copies any file the account can read (drive.readonly) into a folder as a new file; the copy is
 // this app's own file (drive.file), so it can be renamed, moved or edited afterwards. Folders
 // can't be copied by the Drive API. The copy takes the destination's sharing, not the source's.
-export async function copyFile({ drive }: Pick<Clients, "drive">, fileInput: string, parentInput: string, name?: string) {
+export async function copyFile({ drive }: Pick<Clients, "drive">, fileInput: string, parentInput: string, name?: string, convertToGoogle = false) {
   const fileId = parseDriveFileId(fileInput);
   const parentId = parseDriveFileId(parentInput);
   const { data: source } = await drive.files.get({ fileId, supportsAllDrives: true, fields: "id,name,mimeType,trashed" });
@@ -128,7 +153,11 @@ export async function copyFile({ drive }: Pick<Clients, "drive">, fileInput: str
     fileId,
     supportsAllDrives: true,
     fields: WRITE_FIELDS,
-    requestBody: { name: cleanName(name ?? `Copy of ${source.name ?? fileId}`), parents: [parentId] },
+    requestBody: {
+      name: cleanName(name ?? `Copy of ${source.name ?? fileId}`),
+      parents: [parentId],
+      ...(convertToGoogle ? { mimeType: googleTypeFor(source.mimeType ?? "") } : {}),
+    },
   });
   return { source: { id: source.id, name: source.name }, file: data };
 }
@@ -212,12 +241,13 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
       parent_id_or_url: itemSchema,
       mime_type: z.string().min(1).describe("For example application/pdf"),
       content_base64: z.string().min(1).base64().describe("File content as base64; prefer read_from with a local file path"),
+      convert_to_google: z.boolean().optional().describe("Convert an Office/OpenDocument/CSV/text upload to an editable Google Doc, Sheet or Slides file (drop the extension from name). Default false"),
     },
-    async ({ email, name, parent_id_or_url, mime_type, content_base64 }) => {
+    async ({ email, name, parent_id_or_url, mime_type, content_base64, convert_to_google }) => {
       const c = clients(email);
       const content = Buffer.from(content_base64, "base64");
       if (content.length === 0) throw new Error("content_base64 decoded to an empty file");
-      const file = await uploadToFolder(c.drive, parseDriveFileId(parent_id_or_url), name, mime_type, content);
+      const file = await uploadToFolder(c.drive, parseDriveFileId(parent_id_or_url), name, mime_type, content, convert_to_google ?? false);
       return asText({ account_email: c.account.email, file });
     },
   );
@@ -241,10 +271,14 @@ export function registerDriveWriteTools(server: McpServer, enableTrash = false):
   server.tool(
     "drive_copy_file",
     "Copy a Drive file this account can read (Doc, Sheet, Form, PDF... not a folder) into an existing folder, including a shared-drive folder, as a new file with a new name. The copy belongs to this connector, so it can be renamed, moved and edited afterwards; it takes the destination folder's sharing. Comments and suggestions are not copied. Available only when DRIVE_ENABLE_WRITE=true.",
-    { email: accountEmailSchema, file_id_or_url: itemSchema, parent_id_or_url: itemSchema, name: nameSchema.optional().describe("Default: \"Copy of <name>\"") },
-    async ({ email, file_id_or_url, parent_id_or_url, name }) => {
+    {
+      email: accountEmailSchema, file_id_or_url: itemSchema, parent_id_or_url: itemSchema,
+      name: nameSchema.optional().describe("Default: \"Copy of <name>\""),
+      convert_to_google: z.boolean().optional().describe("Make the copy an editable Google Doc, Sheet or Slides file when the source is Office/OpenDocument/CSV/text (e.g. a .pptx becomes Slides). Default false"),
+    },
+    async ({ email, file_id_or_url, parent_id_or_url, name, convert_to_google }) => {
       const c = clients(email);
-      return asText({ account_email: c.account.email, ...await copyFile(c, file_id_or_url, parent_id_or_url, name) });
+      return asText({ account_email: c.account.email, ...await copyFile(c, file_id_or_url, parent_id_or_url, name, convert_to_google ?? false) });
     },
   );
 

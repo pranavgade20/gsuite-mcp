@@ -287,9 +287,9 @@ Find forms with `drive_search_files` and `query: "mimeType = 'application/vnd.go
 **Google Drive (write, only with `DRIVE_ENABLE_WRITE=true`)**
 
 - `drive_create_folder` — create a folder inside an existing folder
-- `drive_upload_file` — upload a new file (up to 20 MB) from base64 content; `content_base64` is marked `contentEncoding: base64`, so the fen bridge can fill it from a local file with `read_from`; never overwrites
+- `drive_upload_file` — upload a new file (up to 20 MB) from base64 content; `content_base64` is marked `contentEncoding: base64`, so the fen bridge can fill it from a local file with `read_from`; never overwrites. `convert_to_google: true` turns an Office/OpenDocument/CSV/text upload into an editable Google Doc, Sheet or Slides file
 - `drive_save_gmail_attachment` — copy a Gmail attachment straight into a Drive folder as a new file
-- `drive_copy_file` — copy any file the account can read (Docs, Sheets, Forms, PDFs; not folders) into a folder, shared drives included, as a new file this server owns. It takes the destination's sharing; comments and suggestions aren't copied
+- `drive_copy_file` — copy any file the account can read (Docs, Sheets, Forms, PDFs; not folders) into a folder, shared drives included, as a new file this server owns. It takes the destination's sharing; comments and suggestions aren't copied. `convert_to_google: true` makes the copy of an Office file (e.g. a .pptx already in Drive) a Google file
 - `drive_rename_file` — change the name of a file or folder this server created
 - `drive_move_file` — move a file or folder this server created to another folder in the same drive
 - `drive_batch` — up to 100 of create_folder / save_gmail_attachment / copy / rename / move in one call, run in order with a per-item result (optionally stop on the first error)
